@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -57,6 +58,46 @@ class ManagerTests(unittest.TestCase):
         self.assertNotIn('Address = ',text)
         s['peers']={str(i):client(host=i) for i in range(2,255)}
         with self.assertRaises(m.Failure): m.next_host(s)
+
+    def test_sync_uses_apparmor_allowed_path_and_private_modes(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)/'etc'/'wireguard'
+            base.parent.mkdir()
+            state=sample(); state['peers']['phone']=client()
+            seen=[]
+            def apply(*args, **kwargs):
+                command, action, interface, path=args
+                self.assertEqual((command,interface),('wg','wg0'))
+                self.assertEqual(path.parent.parent,base)
+                self.assertEqual(path.parent.stat().st_mode & 0o777,0o700)
+                self.assertEqual(path.stat().st_mode & 0o777,0o600)
+                self.assertEqual(path.read_text(),m.server_config(state))
+                seen.append(action)
+            with patch.object(m,'WG_CONFIG_DIR',base),patch.object(m,'run',side_effect=apply):
+                m.sync(state,True)
+                m.sync(state)
+            self.assertEqual(seen,['setconf','syncconf'])
+            self.assertEqual(list(base.iterdir()),[])
+            self.assertEqual(base.stat().st_mode & 0o777,0o700)
+
+    def test_sync_removes_secret_file_on_command_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)/'wireguard'
+            with patch.object(m,'WG_CONFIG_DIR',base),patch.object(m,'run',side_effect=subprocess.CalledProcessError(1,['wg','setconf'])):
+                with self.assertRaisesRegex(m.Failure,'AppArmor denials'):
+                    m.sync(sample(),True)
+            self.assertEqual(list(base.iterdir()),[])
+
+    def test_sync_rejects_unsafe_config_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); target=root/'target'; target.mkdir()
+            base=root/'wireguard'; base.symlink_to(target, target_is_directory=True)
+            with patch.object(m,'WG_CONFIG_DIR',base),patch.object(m,'run') as run:
+                with self.assertRaises(m.Failure): m.sync(sample())
+                run.assert_not_called()
+                base.unlink(); base.mkdir(); base.chmod(0o777)
+                with self.assertRaises(m.Failure): m.sync(sample())
+                run.assert_not_called()
 
     def test_agh_archive_layouts(self):
         for arch,machine in [('amd64',62),('arm64',183)]:

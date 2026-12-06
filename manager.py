@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess as sp
 import sys
 import tarfile
@@ -20,9 +21,10 @@ import tempfile
 import time
 import urllib.request
 
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 REPO = Path('/root/wireguard-manager')
 BASE = Path('/etc/wireguard-manager')
+WG_CONFIG_DIR = Path('/etc/wireguard')
 STATE = BASE / 'state.json'
 RULES = BASE / 'firewall.nft'
 AGH = Path('/opt/AdGuardHome')
@@ -173,10 +175,21 @@ def save_state(s):
 
 
 def sync(s, initial=False):
-    with tempfile.TemporaryDirectory(prefix='wgm-', dir='/run') as d:
+    # Ubuntu 26.04 confines wg with AppArmor: configuration files must be
+    # below /etc/wireguard. Use the approved path for startup AND peer updates.
+    # Never relax AppArmor or Unix permissions to work around this restriction.
+    WG_CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+    info = WG_CONFIG_DIR.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and not (info.st_mode & 0o022),
+            'Unsafe /etc/wireguard directory: expected an owned directory, not a symlink or group/world-writable path.')
+    with tempfile.TemporaryDirectory(prefix='wgm-', dir=WG_CONFIG_DIR) as d:
         p = Path(d) / 'wg.conf'
-        atomic(p, server_config(s))
-        run('wg', 'setconf' if initial else 'syncconf', 'wg0', p)
+        atomic(p, server_config(s), 0o600)
+        try:
+            run('wg', 'setconf' if initial else 'syncconf', 'wg0', p)
+        except sp.CalledProcessError as e:
+            raise Failure('WireGuard configuration failed. Check journalctl -k -b for AppArmor denials and the wgm-wireguard service journal. No security policy was changed.') from e
 
 
 def commit(old, new):

@@ -1,4 +1,4 @@
-# WireGuard Manager v1.0.2
+# WireGuard Manager v1.0.3
 
 A private, dual-stack WireGuard VPN with AdGuard Home DNS for **fresh Ubuntu Server 26.04 LTS** VPS installations. Interactive menu, device profiles, QR codes and secure `.conf` export.
 
@@ -46,7 +46,7 @@ Run `wireguard-manager` from anywhere (or `bash /root/wireguard-manager/wireguar
 
 ```text
 ──────────────────────────────────────────────────
-  WireGuard Manager  v1.0.2
+  WireGuard Manager  v1.0.3
   Dual-stack VPN  •  AdGuard Home
 ──────────────────────────────────────────────────
   CLIENTS
@@ -148,6 +148,10 @@ wg show wg0
 Root-only state (keys and profiles): `/etc/wireguard-manager/state.json`. Firewall: `/etc/wireguard-manager/firewall.nft`. AdGuard config/data: `/opt/AdGuardHome/`. Back up these directories securely and outside Git. Do not edit state by hand. If a peer update was interrupted, `wireguard-manager reconcile` reapplies saved state to the running VPN. If firewall rules are removed outside the manager, use the provider console to restore the dedicated firewall and restart the VPN and DNS services. Do not run other firewall managers on this dedicated VPS. If you restart the firewall or WireGuard, explicitly restart dependent services (`systemctl restart wgm-firewall wgm-wireguard AdGuardHome`).
 
 AdGuard Home release archives are SHA-256 checked and the unique regular executable is located independently of its directory prefix. Invalid or ambiguous archives are rejected before firewall takeover. A failed download/extraction may leave APT packages installed; if the installer reports successful rollback, fix the error and retry.
+
+Ubuntu 26.04 AppArmor restricts `wg` configuration-file access to `/etc/wireguard/` (see [Ubuntu bug 2151123](https://bugs.launchpad.net/ubuntu/+source/wireguard/+bug/2151123)). Startup and peer updates create a short-lived root-only configuration there (directory mode 700, file mode 600) and remove it after use, including on command failure. Persistent state remains in `/etc/wireguard-manager/`. AppArmor stays enabled. For `fopen: Permission denied`, inspect `journalctl -k -b --no-pager | grep -E 'apparmor="DENIED".*(profile="wg"|comm="wg")'`.
+
+If v1.0.2 failed and reported a successful rollback, update the existing Git clone to v1.0.3, confirm manager-owned files and `wg0` are absent, and retry installation. APT packages can remain. Existing successful installations should not reinstall; the code-only Git update does not replace their boot helper.
 
 Local checks (no network changes): `bash tests/test-v1.sh`. They exercise config generation, mocked add/remove/rollback/export, and firewall takeover and restoration; real Ubuntu boot, handshake, Cloudflare, NAT, DNS and device leak tests remain required before production use.
 
