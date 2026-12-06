@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.conf
+*.key
+*.pem
+*.token
+*.bak
+.env
+state.json
+AdGuardHome.yaml
