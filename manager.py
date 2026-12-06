@@ -20,7 +20,7 @@ import tempfile
 import time
 import urllib.request
 
-VERSION = '1.0.0'
+VERSION = '1.0.2'
 REPO = Path('/root/wireguard-manager')
 BASE = Path('/etc/wireguard-manager')
 STATE = BASE / 'state.json'
@@ -453,7 +453,7 @@ def apt(*packages):
 
 def latest_asset(repo, asset_name, directory):
     url = f'https://api.github.com/repos/{repo}/releases/latest'
-    headers = {'Accept':'application/vnd.github+json','User-Agent':'wireguard-manager/1.0'}
+    headers = {'Accept':'application/vnd.github+json','User-Agent':f'wireguard-manager/{VERSION}'}
     with HTTP.open(urllib.request.Request(url,headers=headers),timeout=30) as r:
         release = json.load(r)
     require(not release['prerelease'] and not release['draft'], 'Expected a stable release.')
@@ -470,15 +470,39 @@ def latest_asset(repo, asset_name, directory):
     return release['tag_name'], dest
 
 
+def agh_archive_binary(archive, arch):
+    """Read only a unique regular Linux executable; never extract archive paths."""
+    require(arch in ('amd64', 'arm64'), 'Unsupported AdGuard Home architecture.')
+    try:
+        with tarfile.open(archive, 'r:gz') as tar:
+            # Tar stores names verbatim (including ./). Directory layout may change.
+            candidates = [m for m in tar.getmembers()
+                          if m.name.rsplit('/', 1)[-1].lower() == 'adguardhome'
+                          and not m.isdir()]
+            require(len(candidates) == 1,
+                    f'AdGuard Home archive: expected one executable, found {len(candidates)}.')
+            member = candidates[0]
+            require(not member.name.startswith('/') and '..' not in member.name.split('/')
+                    and member.isfile() and 64 <= member.size < 250_000_000,
+                    'Unsafe or invalid AdGuard Home archive member.')
+            with tar.extractfile(member) as f:
+                data = f.read()
+            # Both supported Linux architectures use 64-bit little-endian ELF.
+            machine = 62 if arch == 'amd64' else 183
+            require(len(data) == member.size and data[:6] == b'\x7fELF\x02\x01'
+                    and int.from_bytes(data[18:20], 'little') == machine,
+                    f'AdGuard Home archive does not contain a Linux {arch} ELF executable.')
+            return data
+    except (tarfile.TarError, EOFError) as e:
+        raise Failure(f'Cannot read AdGuard Home release archive: {e}') from None
+
+
 def download_agh():
     arch = out('dpkg','--print-architecture')
     with tempfile.TemporaryDirectory(prefix='wgm-download-') as tmp:
         tag, archive = latest_asset('AdguardTeam/AdGuardHome',f'AdGuardHome_linux_{arch}.tar.gz',tmp)
-        with tarfile.open(archive,'r:gz') as tar:
-            member = tar.getmember('AdGuardHome/AdGuardHome')
-            require(member.isfile() and 0 < member.size < 250_000_000, 'Unexpected AdGuard Home archive.')
-            with tar.extractfile(member) as f:
-                atomic(AGHBIN,f.read(),0o755)
+        note(f'AdGuard Home {tag}: SHA256 verified; checking release archive')
+        atomic(AGHBIN, agh_archive_binary(archive, arch), 0o755)
     note(f'AdGuard Home {tag} (verified SHA256)')
 
 
@@ -634,8 +658,9 @@ def install():
             except (OSError,ValueError,sp.SubprocessError) as e:
                 warn(f'Firewall restoration failed: {error_message(e)}')
                 rollback_ok = False
-        for k,v in values.items():
-            rollback_ok &= run('sysctl','-w',f'{k}={v}',check=False).returncode == 0
+        if takeover:
+            for k,v in values.items():
+                rollback_ok &= run('sysctl','-w',f'{k}={v}',check=False).returncode == 0
         if rollback_ok:
             for p in [UNITDIR/u for u in (DNSUNIT,WGUNIT,FWUNIT)]+[HELPER,LAUNCHER]:
                 p.unlink(missing_ok=True)
@@ -644,7 +669,10 @@ def install():
             run('systemctl','daemon-reload',check=False)
         else:
             warn('Rollback incomplete. Do not retry; use VPS console and rebuild if needed.')
-        warn('APT packages may remain. Inspect before retrying; fresh VPS rebuild recommended.')
+        if rollback_ok:
+            warn('Manager rollback completed. APT packages may remain. Fix the reported error before retrying.')
+        else:
+            warn('APT packages may remain. Rebuild if rollback cannot be verified.')
         raise
     note('Installed and local IPv4/IPv6 DNS tests passed.')
     print('Run wireguard-manager to add a client. Configure Cloudflare Tunnel now or from the menu.')

@@ -1,4 +1,4 @@
-# WireGuard Manager v1.0.0
+# WireGuard Manager v1.0.2
 
 A private, dual-stack WireGuard VPN with AdGuard Home DNS for **fresh Ubuntu Server 26.04 LTS** VPS installations. Interactive menu, device profiles, QR codes and secure `.conf` export.
 
@@ -46,7 +46,7 @@ Run `wireguard-manager` from anywhere (or `bash /root/wireguard-manager/wireguar
 
 ```text
 ──────────────────────────────────────────────────
-  WireGuard Manager  v1.0.0
+  WireGuard Manager  v1.0.2
   Dual-stack VPN  •  AdGuard Home
 ──────────────────────────────────────────────────
   CLIENTS
@@ -63,11 +63,11 @@ Run `wireguard-manager` from anywhere (or `bash /root/wireguard-manager/wireguar
   0  Exit
 ```
 
-| Profile      | MTU       | Keepalive | Intended use                                  |
-| ------------ | --------- | --------- | --------------------------------------------- |
-| Phone/tablet | 1280      | 25s       | Conservative roaming/mobile baseline          |
-| Mac/Windows  | Automatic | Off       | Desktop path MTU detection, less idle traffic |
-| Router       | 1380      | 25s       | NAT/PPPoE-friendly starting point             |
+| Profile | MTU | Keepalive | Intended use |
+| --- | --- | --- | --- |
+| Phone/tablet | 1280 | 25s | Conservative roaming/mobile baseline |
+| Mac/Windows | Automatic | Off | Desktop path MTU detection, less idle traffic |
+| Router | 1380 | 25s | NAT/PPPoE-friendly starting point |
 
 The server MTU is capped to the WAN MTU minus 80 bytes (maximum 1420). Explicit client MTUs are capped at the server value. Desktop gets an explicit cap on smaller WANs. These are starting values, not measured optimizations; use the CLI overrides if your path needs tuning. All profiles use both `0.0.0.0/0` and `::/0`, both private DNS IPs, unique keys and a preshared key. Select an IPv4 or IPv6 **endpoint** depending on how the device can reach the VPS; either transports both address families.
 
@@ -99,15 +99,15 @@ Advanced: `wireguard-manager add NAME router --mtu 1320 --keepalive 25`. Keep pr
 
 AdGuard Home defaults applied during installation:
 
-| Setting            | Value                                                                                                                   |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| Upstream mode      | Parallel                                                                                                                |
-| DoH upstreams      | `https://dns.google/dns-query`<br>`https://doh.sandbox.opendns.com/dns-query`<br>`https://cloudflare-dns.com/dns-query` |
-| Fallback           | None                                                                                                                    |
-| Bootstrap          | `8.8.8.8`, `208.67.222.2`, `1.1.1.1`                                                                                    |
-| Rate limit         | 0 (unlimited, private clients only)                                                                                     |
-| DNS cache          | 16,777,216 bytes (16 MiB), enabled                                                                                      |
-| Optimistic caching | On                                                                                                                      |
+| Setting | Value |
+| --- | --- |
+| Upstream mode | Parallel |
+| DoH upstreams | `https://dns.google/dns-query`<br>`https://doh.sandbox.opendns.com/dns-query`<br>`https://cloudflare-dns.com/dns-query` |
+| Fallback | None |
+| Bootstrap | `8.8.8.8`, `208.67.222.2`, `1.1.1.1` |
+| Rate limit | 0 (unlimited, private clients only) |
+| DNS cache | 16,777,216 bytes (16 MiB), enabled |
+| Optimistic caching | On |
 
 The VPN uses IPv4 masquerading and NAT66 for IPv6. A dedicated nftables firewall redirects tunneled TCP/UDP 53 to AdGuard Home, blocks forwarded TCP/UDP 853 (standard DoT/DoQ), denies peer-to-peer traffic and common private/metadata destinations, and leaves the host's own DNS resolver unchanged. The three requested bootstrap resolvers use ordinary DNS to resolve DoH server names; this is not the same as client DNS escaping the VPN. Parallel upstream mode sends each cache-miss query to multiple resolvers. AdGuard's query log/statistics can be adjusted in its dashboard.
 
@@ -146,6 +146,8 @@ wg show wg0
 ```
 
 Root-only state (keys and profiles): `/etc/wireguard-manager/state.json`. Firewall: `/etc/wireguard-manager/firewall.nft`. AdGuard config/data: `/opt/AdGuardHome/`. Back up these directories securely and outside Git. Do not edit state by hand. If a peer update was interrupted, `wireguard-manager reconcile` reapplies saved state to the running VPN. If firewall rules are removed outside the manager, use the provider console to restore the dedicated firewall and restart the VPN and DNS services. Do not run other firewall managers on this dedicated VPS. If you restart the firewall or WireGuard, explicitly restart dependent services (`systemctl restart wgm-firewall wgm-wireguard AdGuardHome`).
+
+AdGuard Home release archives are SHA-256 checked and the unique regular executable is located independently of its directory prefix. Invalid or ambiguous archives are rejected before firewall takeover. A failed download/extraction may leave APT packages installed; if the installer reports successful rollback, fix the error and retry.
 
 Local checks (no network changes): `bash tests/test-v1.sh`. They exercise config generation, mocked add/remove/rollback/export, and firewall takeover and restoration; real Ubuntu boot, handshake, Cloudflare, NAT, DNS and device leak tests remain required before production use.
 

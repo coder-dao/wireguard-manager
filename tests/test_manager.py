@@ -1,6 +1,8 @@
 import copy
 import importlib.util
 import ipaddress
+import io
+import tarfile
 import json
 import os
 from pathlib import Path
@@ -55,6 +57,64 @@ class ManagerTests(unittest.TestCase):
         self.assertNotIn('Address = ',text)
         s['peers']={str(i):client(host=i) for i in range(2,255)}
         with self.assertRaises(m.Failure): m.next_host(s)
+
+    def test_agh_archive_layouts(self):
+        for arch,machine in [('amd64',62),('arm64',183)]:
+            binary=bytearray(64)
+            binary[:6]=b'\x7fELF\x02\x01'
+            binary[18:20]=machine.to_bytes(2,'little')
+            for name in ['AdGuardHome/AdGuardHome','./AdGuardHome/AdGuardHome',
+                         'AdGuardHome','./AdGuardHome_linux_'+arch+'/AdGuardHome',
+                         'release/adguardhome']:
+                with self.subTest(arch=arch,name=name), tempfile.TemporaryDirectory() as d:
+                    archive=Path(d)/'release.tar.gz'
+                    with tarfile.open(archive,'w:gz') as t:
+                        folder=tarfile.TarInfo('./AdGuardHome'); folder.type=tarfile.DIRTYPE
+                        t.addfile(folder)
+                        entry=tarfile.TarInfo(name); entry.size=len(binary)
+                        t.addfile(entry,io.BytesIO(binary))
+                    self.assertEqual(m.agh_archive_binary(archive,arch),binary)
+
+    def test_agh_archive_rejects_invalid_members(self):
+        binary=bytearray(64); binary[:6]=b'\x7fELF\x02\x01'; binary[18:20]=(62).to_bytes(2,'little')
+        cases=[('missing',[('README',bytes(binary))]),
+               ('duplicate',[('a/AdGuardHome',bytes(binary)),('b/AdGuardHome',bytes(binary))]),
+               ('traversal',[('../AdGuardHome',bytes(binary))]),
+               ('absolute',[('/AdGuardHome',bytes(binary))]),
+               ('symlink',[('AdGuardHome',None)]),
+               ('bad magic',[('AdGuardHome',b'x'*64)])]
+        for label,entries in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as d:
+                archive=Path(d)/'release.tar.gz'
+                with tarfile.open(archive,'w:gz') as t:
+                    for name,data in entries:
+                        entry=tarfile.TarInfo(name)
+                        if data is None:
+                            entry.type=tarfile.SYMTYPE; entry.linkname='/etc/passwd'; t.addfile(entry)
+                        else:
+                            entry.size=len(data); t.addfile(entry,io.BytesIO(data))
+                with self.assertRaises(m.Failure): m.agh_archive_binary(archive,'amd64')
+        with tempfile.TemporaryDirectory() as d:
+            archive=Path(d)/'release.tar.gz'
+            with tarfile.open(archive,'w:gz') as t:
+                entry=tarfile.TarInfo('AdGuardHome'); entry.size=len(binary)
+                t.addfile(entry,io.BytesIO(binary))
+            with self.assertRaises(m.Failure): m.agh_archive_binary(archive,'arm64')
+            archive.write_bytes(b'not an archive')
+            with self.assertRaises(m.Failure): m.agh_archive_binary(archive,'amd64')
+
+    def test_download_agh_uses_verified_asset_and_fixed_destination(self):
+        with tempfile.TemporaryDirectory() as d:
+            archive=Path(d)/'release.tar.gz'; dest=Path(d)/'AdGuardHome'
+            binary=bytearray(64); binary[:6]=b'\x7fELF\x02\x01'; binary[18:20]=(62).to_bytes(2,'little')
+            with tarfile.open(archive,'w:gz') as t:
+                entry=tarfile.TarInfo('./AdGuardHome/AdGuardHome'); entry.size=len(binary)
+                t.addfile(entry,io.BytesIO(binary))
+            with patch.object(m,'AGHBIN',dest),patch.object(m,'out',return_value='amd64'),patch.object(m,'latest_asset',return_value=('v-test',archive)) as release:
+                m.download_agh()
+                self.assertEqual(release.call_args.args[:2],('AdguardTeam/AdGuardHome','AdGuardHome_linux_amd64.tar.gz'))
+                self.assertEqual(dest.read_bytes(),binary)
+                self.assertEqual(dest.stat().st_mode & 0o777,0o755)
 
     def test_dns_config(self):
         c={'dns':{'custom_setting':123},'http':{},'users':[{'name':'admin','password':'hash'}]}
